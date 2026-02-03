@@ -1,0 +1,87 @@
+FROM apache/spark:3.5.5
+
+USER root
+ARG GLUTEN_DIR=/opt/gluten
+ARG HADOOP_AWS_VERSION=3.3.4    # Match your Hadoop version
+ARG AWS_SDK_VERSION=1.12.506
+ARG GCS_CONNECTOR_VERSION=hadoop3-2.2.21
+ARG AZURE_ABFS_VERSION=3.3.2
+ARG DELTA_STORAGE_VERSION=3.3.2  # Delta Storage version
+ARG DELTA_SPARK_VERSION=3.3.2    # Delta Spark version
+ARG UNITY_CATALOG_VERSION=0.2.1  # Unity Catalog version
+ENV SPARK_HOME=/opt/spark
+ENV HOME=$SPARK_HOME
+
+# Create directories
+RUN mkdir -p ${GLUTEN_DIR} /opt/spark/jars/cloud-connectors /opt/spark/jars/delta
+
+# Copy Gluten / Velox jars
+COPY gluten-*.jar ${GLUTEN_DIR}/
+RUN cp ${GLUTEN_DIR}/gluten-velox-bundle-*.jar $SPARK_HOME/jars/
+
+# Download cloud connectors
+# AWS S3A
+RUN wget https://repo1.maven.org/maven2/org/apache/hadoop/hadoop-aws/${HADOOP_AWS_VERSION}/hadoop-aws-${HADOOP_AWS_VERSION}.jar -P /opt/spark/jars/cloud-connectors && \
+    wget https://repo1.maven.org/maven2/com/amazonaws/aws-java-sdk-bundle/${AWS_SDK_VERSION}/aws-java-sdk-bundle-${AWS_SDK_VERSION}.jar -P /opt/spark/jars/cloud-connectors
+
+# GCS
+RUN wget https://repo1.maven.org/maven2/com/google/cloud/bigdataoss/gcs-connector/${GCS_CONNECTOR_VERSION}/gcs-connector-${GCS_CONNECTOR_VERSION}-shaded.jar -P /opt/spark/jars/cloud-connectors
+
+# Azure ABFS / ADLS Gen2
+RUN wget https://repo1.maven.org/maven2/org/apache/hadoop/hadoop-azure/${AZURE_ABFS_VERSION}/hadoop-azure-${AZURE_ABFS_VERSION}.jar -P /opt/spark/jars/cloud-connectors && \
+    wget https://repo1.maven.org/maven2/com/microsoft/azure/azure-storage/${AZURE_ABFS_VERSION}/azure-storage-${AZURE_ABFS_VERSION}.jar -P /opt/spark/jars/cloud-connectors || true
+
+RUN wget https://repo1.maven.org/maven2/com/google/http-client/google-http-client/1.43.3/google-http-client-1.43.3.jar -P /opt/spark/jars/cloud-connectors && \
+    wget https://repo1.maven.org/maven2/com/google/auth/google-auth-library-oauth2-http/1.19.0/google-auth-library-oauth2-http-1.19.0.jar -P /opt/spark/jars/cloud-connectors && \
+    wget https://repo1.maven.org/maven2/com/google/api-client/google-api-client/2.2.0/google-api-client-2.2.0.jar -P /opt/spark/jars/cloud-connectors
+
+# GCS dependencies (full set)
+RUN wget -P /opt/spark/jars/cloud-connectors \
+  https://repo1.maven.org/maven2/com/google/api-client/google-api-client/2.2.0/google-api-client-2.2.0.jar && \
+  wget -P /opt/spark/jars/cloud-connectors \
+  https://repo1.maven.org/maven2/com/google/http-client/google-http-client/1.43.3/google-http-client-1.43.3.jar && \
+  wget -P /opt/spark/jars/cloud-connectors \
+  https://repo1.maven.org/maven2/com/google/http-client/google-http-client-jackson2/1.43.3/google-http-client-jackson2-1.43.3.jar && \
+  wget -P /opt/spark/jars/cloud-connectors \
+  https://repo1.maven.org/maven2/com/google/auth/google-auth-library-oauth2-http/1.19.0/google-auth-library-oauth2-http-1.19.0.jar && \
+  wget -P /opt/spark/jars/cloud-connectors \
+  https://repo1.maven.org/maven2/com/google/guava/guava/32.1.2-jre/guava-32.1.2-jre.jar
+
+# Download Delta Lake Jars
+RUN wget https://repo1.maven.org/maven2/io/delta/delta-storage/${DELTA_STORAGE_VERSION}/delta-storage-${DELTA_STORAGE_VERSION}.jar -P /opt/spark/jars/delta && \
+    wget https://repo1.maven.org/maven2/io/delta/delta-spark_2.12/${DELTA_SPARK_VERSION}/delta-spark_2.12-${DELTA_SPARK_VERSION}.jar -P /opt/spark/jars/delta
+
+# Download Unity Catalog Jars
+RUN wget https://repo1.maven.org/maven2/io/unitycatalog/unitycatalog-spark_2.12/${UNITY_CATALOG_VERSION}/unitycatalog-spark_2.12-${UNITY_CATALOG_VERSION}.jar -P /opt/spark/jars/unity-catalog
+
+RUN wget https://repo1.maven.org/maven2/io/unitycatalog/unitycatalog-client/${UNITY_CATALOG_VERSION}/unitycatalog-client-${UNITY_CATALOG_VERSION}.jar -P /opt/spark/jars/unity-catalog
+
+# Copy all jars to Spark jars dir
+RUN cp /opt/spark/jars/cloud-connectors/*.jar $SPARK_HOME/jars/ && \
+    cp /opt/spark/jars/delta/*.jar $SPARK_HOME/jars/ && \
+    cp /opt/spark/jars/unity-catalog/*.jar $SPARK_HOME/jars/
+
+
+# Setup Gluten and Delta on classpath
+ENV SPARK_DRIVER_EXTRA_CLASSPATH="${GLUTEN_DIR}/*:$SPARK_HOME/jars/*"
+ENV SPARK_EXECUTOR_EXTRA_CLASSPATH="${GLUTEN_DIR}/*:$SPARK_HOME/jars/*"
+
+ENV GLUTEN_ENABLED=false
+
+# Spark defaults
+COPY spark-defaults.conf $SPARK_HOME/conf/
+
+# Create home and temporary directories
+USER root
+RUN mkdir -p /home/spark && chown -R 185:185 /home/spark
+ENV HOME=/home/spark
+RUN mkdir -p /home/spark/.ivy2 && chown -R 185:185 /home/spark/.ivy2
+RUN mkdir -p /tmp/spark-events && chmod -R 777 /tmp/spark-events
+
+# Create a copy of the SSL certificates
+RUN mkdir -p /etc/pki/tls/certs/ && \
+    cp  /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt && \
+    cp  /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.trust.crt
+
+
+USER 185
